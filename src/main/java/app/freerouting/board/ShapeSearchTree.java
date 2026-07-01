@@ -19,6 +19,7 @@ import app.freerouting.geometry.planar.Side;
 import app.freerouting.geometry.planar.Simplex;
 import app.freerouting.geometry.planar.TileShape;
 import app.freerouting.logger.FRLogger;
+import app.freerouting.rules.BoardRules;
 import app.freerouting.rules.ClearanceMatrix;
 import java.util.Arrays;
 import java.util.Collection;
@@ -35,6 +36,7 @@ import java.util.TreeSet;
  */
 public class ShapeSearchTree extends MinAreaTree {
 
+  private static final int DRILL_HOLE_CLEARANCE_MARGIN = 10;
   /**
    * used in objects of class EntrySortedByClearance
    */
@@ -853,6 +855,7 @@ public class ShapeSearchTree extends MinAreaTree {
         }
         int offset_width = this.clearance_compensation_value(p_drill_item.clearance_class_no(),
             p_drill_item.shape_layer(i));
+        offset_width += drill_hole_clearance_delta(p_drill_item, curr_shape, p_drill_item.shape_layer(i));
         if (curr_tile_shape == null) {
           FRLogger.warn("ShapeSearchTree.calculate_tree_shapes: shape is null");
         } else {
@@ -862,6 +865,33 @@ public class ShapeSearchTree extends MinAreaTree {
       }
     }
     return result;
+  }
+
+  private int drill_hole_clearance_delta(DrillItem p_drill_item, Shape p_shape, int p_layer) {
+    if (!(p_drill_item instanceof Via) || p_shape == null || this.board == null || this.board.rules == null) {
+      return 0;
+    }
+    int hole_clearance = this.board.rules.get_hole_clearance();
+    if (hole_clearance <= 0 || p_drill_item.get_padstack() == null || p_drill_item.get_padstack().name == null
+        || !p_drill_item.get_padstack().name.contains(":")) {
+      return 0;
+    }
+
+    double drill_radius = p_drill_item.get_padstack().get_drill_radius();
+    if (drill_radius <= 0) {
+      return 0;
+    }
+    double copper_radius = p_shape.border_distance(p_drill_item.get_center().to_float());
+    if (copper_radius <= 0) {
+      copper_radius = p_drill_item.get_padstack().get_shape(p_layer).border_distance(FloatPoint.ZERO);
+    }
+    int clearance_class = this.compensated_clearance_class_no > 0
+        ? this.compensated_clearance_class_no
+        : BoardRules.default_clearance_class();
+    int copper_clearance = this.board.rules.clearance_matrix.get_value(p_drill_item.clearance_class_no(),
+        clearance_class, p_layer, false);
+    return Math.max(0, (int) Math.ceil(
+        drill_radius + hole_clearance + DRILL_HOLE_CLEARANCE_MARGIN - copper_radius - copper_clearance));
   }
 
   TileShape[] calculate_tree_shapes(ObstacleArea p_obstacle_area) {

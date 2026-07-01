@@ -279,6 +279,34 @@ public class HeadlessBoardManager implements BoardManager {
     this.board = new RoutingBoard(p_bounding_box, p_layer_structure, p_outline_shapes, outline_cl_class_no, p_rules,
         p_board_communication);
     applyCopperToEdgeClearanceOverride();
+    applyHoleClearanceOverride();
+  }
+
+  private void applyHoleClearanceOverride() {
+    if (this.board == null || this.routingJob == null || this.routingJob.routerSettings == null
+        || this.routingJob.routerSettings.holeClearanceUm == null) {
+      return;
+    }
+
+    double configuredClearanceUm = this.routingJob.routerSettings.holeClearanceUm;
+    if (configuredClearanceUm < 0) {
+      FRLogger.warn("Ignoring router.hole_clearance_um because it is negative: " + configuredClearanceUm);
+      return;
+    }
+    if (this.board.rules == null) {
+      FRLogger.warn("Ignoring router.hole_clearance_um because board rules are unavailable.");
+      return;
+    }
+
+    int boardResolution = Math.max(1, this.board.communication.resolution);
+    int configuredClearanceBoardUnits = (int) Math.round(
+        Unit.scale(configuredClearanceUm * boardResolution, Unit.UM, this.board.communication.unit));
+    this.board.rules.set_hole_clearance(configuredClearanceBoardUnits);
+
+    if (configuredClearanceBoardUnits > 0) {
+      FRLogger.info("Applied drill-hole clearance override: " + configuredClearanceUm + " um ("
+          + configuredClearanceBoardUnits + " board units).");
+    }
   }
 
   private void applyCopperToEdgeClearanceOverride() {
@@ -500,6 +528,7 @@ public class HeadlessBoardManager implements BoardManager {
         }
         this.routingJob.routerSettings.applyBoardSpecificOptimizations(this.board);
         applyCopperToEdgeClearanceOverride();
+        applyHoleClearanceOverride();
       }
 
       if (this.board != null) {
@@ -561,6 +590,7 @@ public class HeadlessBoardManager implements BoardManager {
         }
         this.routingJob.routerSettings.applyBoardSpecificOptimizations(this.board);
         applyCopperToEdgeClearanceOverride();
+        applyHoleClearanceOverride();
       }
 
       if (this.board != null) {
