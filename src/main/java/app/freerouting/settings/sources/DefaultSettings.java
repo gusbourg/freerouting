@@ -113,7 +113,7 @@ public class DefaultSettings implements SettingsSource {
         settings.fanout.maxEscapeLengthMm = 4.5;
         settings.fanout.startViaDiameterMm = 0.250;
         settings.fanout.endViaDiameterMm = 0.250;
-        settings.fanout.pinSortingOrder = "outer_first";
+        settings.fanout.pinSortingOrder = "auto";
 
         // Optimizer defaults
         settings.optimizer.enabled = false;

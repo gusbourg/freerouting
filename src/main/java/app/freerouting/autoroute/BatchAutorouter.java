@@ -19,13 +19,16 @@ import app.freerouting.core.RoutingJob;
 import app.freerouting.core.RoutingJobState;
 import app.freerouting.core.StoppableThread;
 import app.freerouting.core.scoring.BoardStatistics;
+import app.freerouting.core.scoring.RoutingQuality;
 import app.freerouting.datastructures.TimeLimit;
 import app.freerouting.datastructures.UndoableObjects;
 import app.freerouting.drc.AirLine;
 import app.freerouting.drc.DesignRulesChecker;
 import app.freerouting.geometry.planar.FloatLine;
 import app.freerouting.geometry.planar.FloatPoint;
+import app.freerouting.geometry.planar.IntPoint;
 import app.freerouting.geometry.planar.Point;
+import app.freerouting.geometry.planar.Polyline;
 import app.freerouting.logger.FRLogger;
 import app.freerouting.rules.Net;
 import app.freerouting.settings.RouterSettings;
@@ -68,6 +71,8 @@ public class BatchAutorouter extends NamedAlgorithm {
   // Minimum score gain (on the 0–1000 normalized scale) that counts as a
   // meaningful improvement; gains smaller than this are treated as stagnation.
   private static final float STAGNATION_SCORE_THRESHOLD = 0.5f;
+  private static final int LAST_MILE_REPAIR_MAX_INCOMPLETES = 3;
+  private static final int LAST_MILE_REPAIR_TIME_LIMIT_MS = 1000;
 
   private final boolean remove_unconnected_vias;
   private final AutorouteControl.ExpansionCostFactor[] trace_cost_arr;
@@ -923,7 +928,6 @@ public class BatchAutorouter extends NamedAlgorithm {
       // alreadyRoutedBoardHashes.add(currentBoardHash);
 
       if (this.settings.maxPasses != null && this.settings.maxPasses > 0 && currentPass > this.settings.maxPasses) {
-        thread.request_stop_auto_router();
         break;
       }
 
@@ -1155,10 +1159,15 @@ public class BatchAutorouter extends NamedAlgorithm {
     job.board = this.board;
 
     boolean wasRouterRun = this.settings.getRunRouter() && (this.settings.maxPasses == null || this.settings.maxPasses >= 0);
-    if (wasRouterRun && !(this.remove_unconnected_vias || continueAutorouting || this.thread.is_stop_auto_router_requested())) {
-      // clean up the route if the board is completed and if fanout is used.
+    if (wasRouterRun && this.settings.isFanoutEnabled()) {
+      // Fanout vias are useful as temporary routing targets, but dangling fanout tails must not
+      // leak into the final SES when optimization is disabled or routing stops at a pass limit.
       remove_tails(Item.StopConnectionOption.NONE);
     }
+
+    repair_remaining_connections_with_forced_segments();
+
+    job.board = this.board;
 
     bh.clear();
 
@@ -1329,6 +1338,157 @@ public class BatchAutorouter extends NamedAlgorithm {
       FRLogger.error("Error during routing passes", e);
       return new AutorouteAttemptResult(AutorouteAttemptState.FAILED);
     }
+  }
+
+  private void repair_remaining_connections_with_forced_segments() {
+    if (this.thread.is_stop_auto_router_requested() || this.settings.maxPasses != null && this.settings.maxPasses == 0) {
+      return;
+    }
+
+    BoardStatistics baseStats = new BoardStatistics(this.board);
+    RoutingQuality baseQuality = RoutingQuality.of(baseStats, this.settings.scoring);
+    if (baseQuality.incompleteCount() == 0 || baseQuality.incompleteCount() > LAST_MILE_REPAIR_MAX_INCOMPLETES) {
+      return;
+    }
+
+    RoutingBoard bestBoard = this.board;
+    RoutingQuality bestQuality = baseQuality;
+    job.logInfo("Last-mile repair started for " + baseQuality.incompleteCount()
+        + " remaining connection" + (baseQuality.incompleteCount() == 1 ? "" : "s") + ".");
+
+    for (int attemptNo = 0; attemptNo < LAST_MILE_REPAIR_MAX_INCOMPLETES; attemptNo++) {
+      RoutingBoard candidateBoard = bestBoard.deepCopy();
+      if (candidateBoard == null) {
+        return;
+      }
+
+      boolean inserted = force_one_remaining_airline(candidateBoard);
+      if (!inserted) {
+        break;
+      }
+
+      candidateBoard.remove_trace_tails(-1, Item.StopConnectionOption.NONE);
+      candidateBoard.opt_changed_area(new int[0], null, this.trace_pull_tight_accuracy, this.trace_cost_arr,
+          this.thread, TIME_LIMIT_TO_PREVENT_ENDLESS_LOOP);
+
+      BoardStatistics candidateStats = new BoardStatistics(candidateBoard);
+      RoutingQuality candidateQuality = RoutingQuality.of(candidateStats, this.settings.scoring);
+      if (candidateQuality.isBetterThan(bestQuality)) {
+        job.logInfo("Last-mile repair improved routing quality from " + bestQuality.toSummaryString()
+            + " to " + candidateQuality.toSummaryString() + ".");
+        bestBoard = candidateBoard;
+        bestQuality = candidateQuality;
+        if (bestQuality.incompleteCount() == 0) {
+          break;
+        }
+      } else {
+        job.logDebug("Last-mile repair candidate rejected by quality gate. Candidate: "
+            + candidateQuality.toSummaryString() + "; best: " + bestQuality.toSummaryString() + ".");
+        break;
+      }
+    }
+
+    if (bestBoard != this.board) {
+      this.board = bestBoard;
+    }
+  }
+
+  private boolean force_one_remaining_airline(RoutingBoard candidateBoard) {
+    DesignRulesChecker drc = new DesignRulesChecker(candidateBoard, null);
+    drc.calculateAllIncompletes();
+    AirLine[] airlines = drc.getAllAirlines();
+    if (airlines.length == 0) {
+      return false;
+    }
+
+    for (AirLine airline : airlines) {
+      if (try_autoroute_airline(candidateBoard, airline) || try_force_airline(candidateBoard, airline)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private boolean try_autoroute_airline(RoutingBoard candidateBoard, AirLine airline) {
+    if (!(airline.from_item instanceof Connectable) || airline.from_item.net_count() == 0) {
+      return false;
+    }
+
+    int netNo = airline.net.net_number;
+    Set<Item> routeStartSet = airline.from_item.get_connected_set(netNo);
+    Set<Item> routeDestSet = airline.from_item.get_unconnected_set(netNo);
+    if (routeStartSet.isEmpty() || routeDestSet.isEmpty()) {
+      return false;
+    }
+
+    int viaCosts = airline.net.contains_plane() ? this.settings.get_plane_via_costs() : this.settings.get_via_costs();
+    AutorouteControl ctrl = new AutorouteControl(candidateBoard, netNo, this.settings, viaCosts,
+        this.settings.get_trace_cost_arr());
+    ctrl.remove_unconnected_vias = false;
+    int repairPassNo = Math.max(this.settings.maxPasses != null ? this.settings.maxPasses + 1 : 1, 1);
+    ctrl.ripup_allowed = true;
+    ctrl.ripup_costs = Math.max(this.settings.get_start_ripup_costs() * repairPassNo, 1000);
+    ctrl.ripup_pass_no = repairPassNo;
+
+    SortedSet<Item> rippedItemList = new TreeSet<>();
+    AutorouteEngine engine = candidateBoard.init_autoroute(netNo, ctrl.trace_clearance_class_no,
+        this.thread, new TimeLimit(LAST_MILE_REPAIR_TIME_LIMIT_MS), false);
+    AutorouteAttemptResult result = engine.autoroute_connection(routeStartSet, routeDestSet, ctrl, rippedItemList,
+        null);
+    if (result.state != AutorouteAttemptState.ROUTED) {
+      return false;
+    }
+
+    candidateBoard.opt_changed_area(new int[] { netNo }, null, this.trace_pull_tight_accuracy,
+        ctrl.trace_costs, this.thread, TIME_LIMIT_TO_PREVENT_ENDLESS_LOOP);
+    candidateBoard.normalize_traces(netNo);
+    return true;
+  }
+
+  private boolean try_force_airline(RoutingBoard candidateBoard, AirLine airline) {
+    int netNo = airline.net.net_number;
+    IntPoint from = airline.from_corner.round();
+    IntPoint to = airline.to_corner.round();
+    if (from.equals(to)) {
+      return false;
+    }
+
+    int[] netNoArr = new int[] { netNo };
+    int viaCosts = airline.net.contains_plane() ? this.settings.get_plane_via_costs() : this.settings.get_via_costs();
+    AutorouteControl ctrl = new AutorouteControl(candidateBoard, netNo, this.settings, viaCosts,
+        this.settings.get_trace_cost_arr());
+
+    for (int layer = 0; layer < candidateBoard.get_layer_count(); layer++) {
+      if (!this.settings.get_layer_active(layer)) {
+        continue;
+      }
+      int halfWidth = candidateBoard.rules.get_trace_half_width(netNo, layer);
+      for (Polyline polyline : last_mile_polylines(from, to)) {
+        candidateBoard.start_marking_changed_area();
+        Point okPoint = candidateBoard.insert_forced_trace_polyline(polyline, halfWidth, layer, netNoArr,
+            ctrl.trace_clearance_class_no, ctrl.max_shove_trace_recursion_depth,
+            ctrl.max_shove_via_recursion_depth, ctrl.max_spring_over_recursion_depth,
+            Integer.MAX_VALUE, this.trace_pull_tight_accuracy, true,
+            new TimeLimit(LAST_MILE_REPAIR_TIME_LIMIT_MS));
+        if (okPoint == polyline.last_corner() || okPoint != null && okPoint.equals(polyline.last_corner())) {
+          candidateBoard.opt_changed_area(new int[] { netNo }, null, this.trace_pull_tight_accuracy,
+              ctrl.trace_costs, this.thread, TIME_LIMIT_TO_PREVENT_ENDLESS_LOOP);
+          candidateBoard.normalize_traces(netNo);
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  private List<Polyline> last_mile_polylines(IntPoint from, IntPoint to) {
+    List<Polyline> result = new ArrayList<>();
+    result.add(new Polyline(from, to));
+    if (from.x != to.x && from.y != to.y) {
+      result.add(new Polyline(new Point[] { from, new IntPoint(from.x, to.y), to }));
+      result.add(new Polyline(new Point[] { from, new IntPoint(to.x, from.y), to }));
+    }
+    return result;
   }
 
   /**

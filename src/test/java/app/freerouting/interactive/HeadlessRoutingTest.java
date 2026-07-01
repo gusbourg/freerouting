@@ -13,6 +13,7 @@ import app.freerouting.core.RoutingJobState;
 import app.freerouting.management.HeadlessBoardManager;
 import app.freerouting.management.RoutingJobScheduler;
 import app.freerouting.management.SessionManager;
+import app.freerouting.settings.RouterSettings;
 import app.freerouting.util.TextManager;
 import app.freerouting.settings.GlobalSettings;
 import app.freerouting.settings.SettingsMerger;
@@ -23,6 +24,8 @@ import java.io.File;
 import java.io.FileInputStream;
 import java.io.IOException;
 import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.UUID;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -123,6 +126,33 @@ class HeadlessRoutingTest {
         "RoutingJob.board must be non-null after a completed headless routing run");
   }
 
+  /**
+   * Verifies that the headless scheduler honors the router algorithm setting.
+   *
+   * <p>The GUI path already supported {@code freerouting-router-v19}; this guards the headless
+   * path against silently falling back to the current router.
+   */
+  @Test
+  void headlessRouting_usesV19RouterWhenConfigured() {
+    TestingSettings testSettings = new TestingSettings();
+    testSettings.setAlgorithm(RouterSettings.ALGORITHM_V19);
+    testSettings.setMaxPasses(1);
+    testSettings.setJobTimeoutString("00:00:30");
+
+    RoutingJob job = createRoutingJob("empty_board.dsn", testSettings);
+    List<String> logMessages = new ArrayList<>();
+    job.addLogEntryAddedEventListener(event -> logMessages.add(event.getLogEntry().getMessage()));
+
+    runRoutingJob(job);
+
+    assertTrue(
+        logMessages.stream().anyMatch(message -> message.contains("Using v1.9 router algorithm")),
+        "Headless routing must select the v1.9 router when configured");
+    assertTrue(
+        logMessages.stream().anyMatch(message -> message.contains("Starting V1.9 router")),
+        "The v1.9 router implementation must run, not only preserve the setting");
+  }
+
   // ── Helpers ───────────────────────────────────────────────────────────────
 
   private RoutingJob createRoutingJob(String filename, TestingSettings testingSettings) {
@@ -195,4 +225,3 @@ class HeadlessRoutingTest {
     return job;
   }
 }
-

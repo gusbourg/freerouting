@@ -271,4 +271,68 @@ class ScoringWeightComparisonTest {
     assertTrue(report.contains("Verdict:"), "Report must contain a 'Verdict:' line");
     assertTrue(report.contains("Normalised score"), "Report must display normalised scores");
   }
+
+  @Test
+  void routingQualityPrefersFewerUnroutedItemsOverHigherScore() {
+    BoardStatistics completeButCostly = makeStats(0, 1, 820f, 30, 120, 600f);
+    BoardStatistics openButCheap = makeStats(1, 0, 990f, 3, 10, 50f);
+
+    RoutingQuality completeQuality = RoutingQuality.of(completeButCostly, defaultWeights);
+    RoutingQuality openQuality = RoutingQuality.of(openButCheap, defaultWeights);
+
+    assertTrue(completeQuality.isBetterThan(openQuality),
+        "Candidate quality must not trade an additional unrouted connection for a higher score.");
+  }
+
+  @Test
+  void routingQualityPrefersFewerViolationsBeforeScoreTieBreaker() {
+    BoardStatistics clean = makeStats(0, 0, 810f, 30, 120, 600f);
+    BoardStatistics violating = makeStats(0, 1, 990f, 3, 10, 50f);
+
+    RoutingQuality cleanQuality = RoutingQuality.of(clean, defaultWeights);
+    RoutingQuality violatingQuality = RoutingQuality.of(violating, defaultWeights);
+
+    assertTrue(cleanQuality.isBetterThan(violatingQuality),
+        "Candidate quality must not trade a clearance violation for a higher score.");
+  }
+
+  @Test
+  void routingQualityUsesScoreAndGeometryAsTieBreakers() {
+    BoardStatistics higherScore = makeStats(0, 0, 910f, 10, 50, 300f);
+    BoardStatistics lowerScore = makeStats(0, 0, 900f, 1, 5, 30f);
+    RoutingQuality fewerVias = new RoutingQuality(0, 0, 900f, 1, 50, 300f);
+    RoutingQuality moreVias = new RoutingQuality(0, 0, 900f, 3, 5, 30f);
+
+    assertTrue(RoutingQuality.of(higherScore, defaultWeights)
+        .isBetterThan(RoutingQuality.of(lowerScore, defaultWeights)));
+    assertTrue(fewerVias.isBetterThan(moreVias));
+  }
+
+  private BoardStatistics makeStats(int incomplete, int violations, float score,
+      int vias, int bends, float traceLengthMm) {
+    BoardStatistics result = new BoardStatistics();
+    result.connections = new BoardStatisticsConnections();
+    result.connections.maximumCount = 1000;
+    result.connections.incompleteCount = incomplete;
+    result.clearanceViolations = new BoardStatisticsClearanceViolations();
+    result.clearanceViolations.totalCount = violations;
+    result.bends = new BoardStatisticsBends();
+    result.bends.totalCount = bends;
+    result.traces = new BoardStatisticsTraces();
+    result.traces.totalLength = traceLengthMm;
+    result.traces.totalLengthMm = traceLengthMm;
+    result.vias = new BoardStatisticsVias();
+    result.vias.totalCount = vias;
+
+    float maximumScore = result.connections.maximumCount * defaultWeights.unroutedNetPenalty;
+    float desiredCost = maximumScore * (1000f - score) / 1000f;
+    float fixedCost = incomplete * defaultWeights.unroutedNetPenalty
+        + violations * defaultWeights.clearanceViolationPenalty
+        + bends * defaultWeights.bendPenalty
+        + vias * defaultWeights.viaCosts;
+    result.traces.totalLengthMm = (float) Math.max(0f,
+        (desiredCost - fixedCost) / defaultWeights.defaultPreferredDirectionTraceCost);
+    result.traces.totalLength = result.traces.totalLengthMm;
+    return result;
+  }
 }

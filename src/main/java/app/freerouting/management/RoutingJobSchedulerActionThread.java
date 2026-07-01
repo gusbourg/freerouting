@@ -2,15 +2,19 @@ package app.freerouting.management;
 
 import app.freerouting.Freerouting;
 import app.freerouting.autoroute.BatchAutorouter;
+import app.freerouting.autoroute.BatchAutorouterV19;
 import app.freerouting.autoroute.BatchOptimizer;
 import app.freerouting.autoroute.NamedAlgorithm;
 import app.freerouting.autoroute.events.BoardUpdatedEvent;
 import app.freerouting.autoroute.events.BoardUpdatedEventListener;
+import app.freerouting.board.RoutingBoard;
 import app.freerouting.core.BoardFileDetails;
 import app.freerouting.core.RoutingJob;
 import app.freerouting.core.RoutingJobState;
 import app.freerouting.core.RoutingStage;
 import app.freerouting.core.StoppableThread;
+import app.freerouting.core.scoring.BoardStatistics;
+import app.freerouting.core.scoring.RoutingQuality;
 import app.freerouting.io.FileFormat;
 import app.freerouting.logger.FRLogger;
 import app.freerouting.settings.RouterSettings;
@@ -28,6 +32,18 @@ public class RoutingJobSchedulerActionThread extends StoppableThread {
 
   private final long MAX_TIMEOUT = 24 * 60 * 60; // 24 hours
   private final int GRACE_PERIOD = 30; // 30 seconds
+  private static final String FANOUT_PIN_ORDER_AUTO = "auto";
+  private static final int DISTANCE_FIRST_NETLESS_SMD_THRESHOLD = 10;
+  private static final String[] DEFAULT_ADAPTIVE_FANOUT_PIN_ORDERS = {
+      "distance_to_closest_on_net",
+      "inner_first",
+      "outer_first"
+  };
+  private static final String[] NETLESS_HEAVY_ADAPTIVE_FANOUT_PIN_ORDERS = {
+      "distance_to_closest_on_net",
+      "inner_first",
+      "outer_first"
+  };
   RoutingJob job;
 
   public RoutingJobSchedulerActionThread(RoutingJob job) {
@@ -94,30 +110,44 @@ public class RoutingJobSchedulerActionThread extends StoppableThread {
     if (job.routerSettings.getRunRouter() && (job.routerSettings.maxPasses == null || job.routerSettings.maxPasses >= 0)) {
       job.stage = RoutingStage.ROUTING;
 
-      // Select router implementation based on algorithm setting
-      NamedAlgorithm router;
-      String algorithm = job.routerSettings.algorithm;
-
-      if (!RouterSettings.ALGORITHM_CURRENT.equals(algorithm)) {
-        job.logInfo("Unknown router algorithm '" + algorithm + "', using default (freerouting-router)");
-      }
-      // Always use standard BatchAutorouter
-      router = new BatchAutorouter(job);
-      BatchAutorouter batchRouter = (BatchAutorouter) router;
-
-      router.addBoardUpdatedEventListener(new BoardUpdatedEventListener() {
+      BoardUpdatedEventListener boardUpdatedEventListener = new BoardUpdatedEventListener() {
         @Override
         public void onBoardUpdatedEvent(BoardUpdatedEvent event) {
           setJobOutput(job);
         }
-      });
+      };
 
-      // Call runBatchLoop
-      batchRouter.runBatchLoop();
+      // Select router implementation based on algorithm setting
+      NamedAlgorithm router;
+      String algorithm = job.routerSettings.algorithm;
+      Instant sessionStartTime = null;
+      int initialUnroutedCount = 0;
 
-      // Log session summary
-      Instant sessionStartTime = batchRouter.getSessionStartTime();
-      int initialUnroutedCount = batchRouter.getInitialUnroutedCount();
+      if (RouterSettings.ALGORITHM_V19.equals(algorithm)) {
+        job.logInfo("Using v1.9 router algorithm: " + algorithm);
+        router = new BatchAutorouterV19(job);
+        router.addBoardUpdatedEventListener(boardUpdatedEventListener);
+        runRouter(router);
+        sessionStartTime = ((BatchAutorouterV19) router).getSessionStartTime();
+        initialUnroutedCount = ((BatchAutorouterV19) router).getInitialUnroutedCount();
+      } else {
+        if (!RouterSettings.ALGORITHM_CURRENT.equals(algorithm)) {
+          job.logWarning("The algorithm '" + algorithm + "' is not supported. The default algorithm '"
+              + RouterSettings.ALGORITHM_CURRENT + "' will be used instead.");
+          job.routerSettings.algorithm = RouterSettings.ALGORITHM_CURRENT;
+        }
+        if (shouldRunAdaptiveFanout(job)) {
+          AdaptiveRoutingResult adaptiveResult = runAdaptiveCurrentRouter(boardUpdatedEventListener);
+          sessionStartTime = adaptiveResult.sessionStartTime();
+          initialUnroutedCount = adaptiveResult.initialUnroutedCount();
+        } else {
+          router = new BatchAutorouter(job);
+          router.addBoardUpdatedEventListener(boardUpdatedEventListener);
+          runRouter(router);
+          sessionStartTime = ((BatchAutorouter) router).getSessionStartTime();
+          initialUnroutedCount = ((BatchAutorouter) router).getInitialUnroutedCount();
+        }
+      }
 
       if (sessionStartTime != null) {
         Instant sessionEndTime = Instant.now();
@@ -186,6 +216,12 @@ public class RoutingJobSchedulerActionThread extends StoppableThread {
       job.stage = RoutingStage.IDLE;
     }
 
+    // Board-updated events provide useful partial output during routing, but final cleanup
+    // can run after the last event. Serialize once more so CLI/API output matches job.board.
+    if (job.board != null) {
+      setJobOutput(job);
+    }
+
     job.finishedAt = Instant.now();
     if (job.state == RoutingJobState.RUNNING) {
       job.state = RoutingJobState.COMPLETED;
@@ -202,6 +238,119 @@ public class RoutingJobSchedulerActionThread extends StoppableThread {
     double durationSec = durationMs / 1000.0;
     job.logInfo("Job '" + job.shortName + "' finished with state: " + job.state.toString() +
         " (elapsed: " + FRLogger.formatDuration(durationSec) + ", finished at UTC: " + job.finishedAt.toString() + ").");
+  }
+
+  private void runRouter(NamedAlgorithm router) {
+    if (router instanceof BatchAutorouter batchRouter) {
+      batchRouter.runBatchLoop();
+    } else if (router instanceof BatchAutorouterV19 batchRouterV19) {
+      batchRouterV19.runBatchLoop();
+    }
+  }
+
+  private boolean shouldRunAdaptiveFanout(RoutingJob job) {
+    if (job == null || job.board == null || job.routerSettings == null) {
+      return false;
+    }
+    if (!job.routerSettings.isFanoutEnabled() || job.board.get_smd_pins().isEmpty()) {
+      return false;
+    }
+    String pinSortingOrder = job.routerSettings.fanout != null ? job.routerSettings.fanout.pinSortingOrder : null;
+    return pinSortingOrder == null || FANOUT_PIN_ORDER_AUTO.equals(pinSortingOrder);
+  }
+
+  private AdaptiveRoutingResult runAdaptiveCurrentRouter(BoardUpdatedEventListener boardUpdatedEventListener) {
+    Instant adaptiveStartTime = Instant.now();
+    int initialUnroutedCount = new BoardStatistics(job.board).connections.incompleteCount;
+    RoutingBoard originalBoard = job.board.deepCopy();
+    RouterSettings originalSettings = job.routerSettings.clone();
+    RoutingBoard bestBoard = null;
+    RouterSettings bestSettings = null;
+    RoutingQuality bestQuality = null;
+    String bestOrder = null;
+
+    String[] fanoutPinOrders = getAdaptiveFanoutPinOrders(originalBoard);
+    job.logInfo("Adaptive fanout routing enabled; testing pin orders: "
+        + String.join(", ", fanoutPinOrders) + ".");
+
+    for (String pinOrder : fanoutPinOrders) {
+      job.thread.clear_stop_auto_router_request();
+      if (job.thread.isStopRequested() || job.state == RoutingJobState.TIMED_OUT) {
+        break;
+      }
+
+      RoutingBoard candidateBoard = originalBoard.deepCopy();
+      if (candidateBoard == null) {
+        job.logWarning("Unable to copy the original board for adaptive fanout candidate '" + pinOrder + "'.");
+        continue;
+      }
+
+      RouterSettings candidateSettings = originalSettings.clone();
+      candidateSettings.fanout.pinSortingOrder = pinOrder;
+      job.board = candidateBoard;
+      job.routerSettings = candidateSettings;
+
+      job.logInfo("Adaptive fanout candidate '" + pinOrder + "' started.");
+      BatchAutorouter candidateRouter = new BatchAutorouter(job);
+      candidateRouter.addBoardUpdatedEventListener(boardUpdatedEventListener);
+      candidateRouter.runBatchLoop();
+      job.thread.clear_stop_auto_router_request();
+
+      BoardStatistics candidateStats = job.board.get_statistics();
+      RoutingQuality candidateQuality = RoutingQuality.of(candidateStats, candidateSettings.scoring);
+      job.logInfo("Adaptive fanout candidate '" + pinOrder + "' completed with score "
+          + FRLogger.formatScore(candidateQuality.normalizedScore(),
+              candidateQuality.incompleteCount(),
+              candidateQuality.clearanceViolationCount())
+          + ".");
+
+      if (bestQuality == null || candidateQuality.isBetterThan(bestQuality)) {
+        bestBoard = job.board.deepCopy();
+        bestSettings = candidateSettings.clone();
+        bestQuality = candidateQuality;
+        bestOrder = pinOrder;
+        job.logDebug("Adaptive fanout candidate '" + pinOrder + "' is the new best candidate ("
+            + candidateQuality.toSummaryString() + ").");
+      } else {
+        job.logDebug("Adaptive fanout candidate '" + pinOrder + "' rejected by quality gate. Candidate: "
+            + candidateQuality.toSummaryString() + "; best: " + bestQuality.toSummaryString() + ".");
+      }
+      if (bestQuality.incompleteCount() == 0 && bestQuality.clearanceViolationCount() == 0) {
+        job.logInfo("Adaptive fanout found a fully routed, DRC-clean candidate; skipping remaining candidates.");
+        break;
+      }
+    }
+
+    job.routerSettings = originalSettings;
+
+    if (bestBoard != null && bestSettings != null && bestQuality != null) {
+      job.board = bestBoard;
+      job.routerSettings.fanout.pinSortingOrder = FANOUT_PIN_ORDER_AUTO;
+      job.logInfo("Adaptive fanout selected candidate '" + bestOrder + "' with score "
+          + FRLogger.formatScore(bestQuality.normalizedScore(),
+              bestQuality.incompleteCount(),
+              bestQuality.clearanceViolationCount())
+          + ".");
+    } else {
+      job.board = originalBoard;
+      job.logWarning("Adaptive fanout did not produce a candidate board; restored the original board.");
+    }
+
+    setJobOutput(job);
+    return new AdaptiveRoutingResult(adaptiveStartTime, initialUnroutedCount);
+  }
+
+  private record AdaptiveRoutingResult(Instant sessionStartTime, int initialUnroutedCount) {
+  }
+
+  private String[] getAdaptiveFanoutPinOrders(RoutingBoard board) {
+    long netlessSmdPinCount = board.get_smd_pins().stream()
+        .filter(pin -> pin.net_count() == 0)
+        .count();
+    if (netlessSmdPinCount > DISTANCE_FIRST_NETLESS_SMD_THRESHOLD) {
+      return NETLESS_HEAVY_ADAPTIVE_FANOUT_PIN_ORDERS;
+    }
+    return DEFAULT_ADAPTIVE_FANOUT_PIN_ORDERS;
   }
 
   private void monitorCpuAndMemoryUsage(RoutingJob job) {

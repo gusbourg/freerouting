@@ -80,7 +80,7 @@ public class MazeSearchAlgo {
     maze_expansion_list = new TreeSet<>() {
       @Override
       public boolean add(MazeListElement p_element) {
-        if (ctrl.is_fanout && ctrl.fanout_start_pin_center != null) {
+        if (ctrl.is_fanout && ctrl.fanout_escape_limits_enabled && ctrl.fanout_start_pin_center != null) {
           app.freerouting.geometry.planar.FloatPoint pin_center_float = ctrl.fanout_start_pin_center.to_float();
           boolean onStartLayer = p_element.next_room != null && p_element.next_room.get_layer() == ctrl.fanout_start_pin_layer;
           if (onStartLayer) {

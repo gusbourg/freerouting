@@ -85,6 +85,7 @@ public class FanoutSettings implements Serializable, Cloneable {
 
   /**
    * The sorting order for SMD pins within a component.
+   * "auto" - try multiple high-quality fanout orders and keep the best routed board.
    * "inner_first" (v1.9 default) - pins closer to the component center first.
    * "outer_first" - pins further from the component center first.
    * "unsorted" - sorted by pin number only.

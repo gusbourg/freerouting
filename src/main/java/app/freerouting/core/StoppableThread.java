@@ -44,4 +44,10 @@ public abstract class StoppableThread extends Thread implements Stoppable {
   public synchronized boolean is_stop_auto_router_requested() {
     return this.stopRequestState != StopRequestState.NONE;
   }
+
+  public synchronized void clear_stop_auto_router_request() {
+    if (this.stopRequestState == StopRequestState.AUTO_ROUTER_ONLY) {
+      this.stopRequestState = StopRequestState.NONE;
+    }
+  }
 }

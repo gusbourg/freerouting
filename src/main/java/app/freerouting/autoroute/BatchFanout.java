@@ -29,19 +29,37 @@ public class BatchFanout {
   private final ProgressThrottler progressThrottler = new ProgressThrottler(1000);
   private int lastNotRoutedCount;
   private int extraViasTotal;
+
+  private record FanoutPassResult(int routedCount, int insertErrorCount) {
+  }
+
   private BatchFanout(RoutingBoard p_board, RouterSettings p_settings, StoppableThread p_thread) {
     this.thread = p_thread;
     this.routing_board = p_board;
     this.settings = p_settings;
     String sortingOrder = (p_settings.fanout != null && p_settings.fanout.pinSortingOrder != null)
-        ? p_settings.fanout.pinSortingOrder : "outer_first";
+        ? p_settings.fanout.pinSortingOrder : "inner_first";
+    if ("auto".equals(sortingOrder)) {
+      sortingOrder = "inner_first";
+    }
+    boolean v19CompatibleOrdering = "v19_compat".equals(sortingOrder);
+    if (v19CompatibleOrdering) {
+      sortingOrder = "inner_first";
+    }
     Collection<app.freerouting.board.Pin> board_smd_pin_list = routing_board.get_smd_pins();
-    // Filter out SMD pins that belong to no net — they don't need fanout and would inflate
-    // total pin counts and escape statistics.
     Collection<app.freerouting.board.Pin> board_smd_pin_list_with_nets = new LinkedList<>();
-    for (app.freerouting.board.Pin pin : board_smd_pin_list) {
-      if (pin.net_count() > 0) {
-        board_smd_pin_list_with_nets.add(pin);
+    if (v19CompatibleOrdering) {
+      // v1.9 included netless SMD pins while calculating component order and pin
+      // distance-to-center. They return ALREADY_CONNECTED during fanout, but keeping
+      // them in the ordering list can change escape sequencing on dense boards.
+      board_smd_pin_list_with_nets.addAll(board_smd_pin_list);
+    } else {
+      // Filter out SMD pins that belong to no net. They cannot be fanouted and should not
+      // affect escape statistics or adaptive ordering.
+      for (app.freerouting.board.Pin pin : board_smd_pin_list) {
+        if (pin.net_count() > 0) {
+          board_smd_pin_list_with_nets.add(pin);
+        }
       }
     }
     this.sorted_components = new TreeSet<>();
@@ -60,8 +78,7 @@ public class BatchFanout {
         // A pin is already connected if all items in its connected set are on the pin's layer
         // and its unconnected set is empty — same logic as RoutingBoard.fanout().
         app.freerouting.board.Pin boardPin = pin.board_pin;
-        int netNo = boardPin.get_net_no(0);
-        if (boardPin.get_unconnected_set(netNo).isEmpty()) {
+        if (boardPin.net_count() == 0 || boardPin.get_unconnected_set(boardPin.get_net_no(0)).isEmpty()) {
           alreadyConnected++;
         }
       }
@@ -83,18 +100,12 @@ public class BatchFanout {
     int maxPasses = (p_settings.fanout != null && p_settings.fanout.maxPasses != null)
         ? p_settings.fanout.maxPasses : 20;
     int completedPasses = 0;
-    String lastBoardHash = p_board.get_hash();
     for (int i = 0; i < maxPasses; ++i) {
-      int routed_count = fanout_instance.fanout_pass(i, progressListener);
+      FanoutPassResult status = fanout_instance.fanout_pass(i, progressListener);
       completedPasses++;
-      if (routed_count == 0) {
+      if (status.routedCount() == 0 && status.insertErrorCount() == 0) {
         break;
       }
-      String currentBoardHash = p_board.get_hash();
-      if (currentBoardHash.equals(lastBoardHash)) {
-        break;
-      }
-      lastBoardHash = currentBoardHash;
     }
     BoardStatistics stats = new BoardStatistics(p_board, null, false);
     EscapeStatistics finalEscape = EscapeStatistics.fromBoardStatistics(stats);
@@ -102,8 +113,8 @@ public class BatchFanout {
     return new FanoutRunSummary(completedPasses, totalDurationMillis, finalEscape);
   }
 
-  /** Routes a fanout pass and returns the number of new fanouted SMD-pins in this pass. */
-  private int fanout_pass(int p_pass_no, FanoutProgressListener progressListener) {
+  /** Routes a fanout pass and returns the new fanout and insertion-error counts. */
+  private FanoutPassResult fanout_pass(int p_pass_no, FanoutProgressListener progressListener) {
     long passStart = System.currentTimeMillis();
     int pinsToGo = this.totalSmdPinCount;
     int routed_count = 0;
@@ -138,8 +149,8 @@ public class BatchFanout {
         double max_milliseconds = baseMillisPerPin * (p_pass_no + 1);
         TimeLimit time_limit = new TimeLimit((int) max_milliseconds);
         String fullPinName = curr_component.board_component.name + "-" + curr_pin.board_pin.name();
-        int netNo = curr_pin.board_pin.get_net_no(0);
-        int targetCount = curr_pin.board_pin.get_unconnected_set(netNo).size();
+        int netNo = curr_pin.board_pin.net_count() > 0 ? curr_pin.board_pin.get_net_no(0) : 0;
+        int targetCount = netNo > 0 ? curr_pin.board_pin.get_unconnected_set(netNo).size() : 0;
 
         FRLogger.trace("BatchFanout.fanout_pass", "pin_start",
             "pin=" + fullPinName
@@ -227,7 +238,7 @@ public class BatchFanout {
           EscapeStatistics escapeStats = EscapeStatistics.fromBoardStatistics(passStats);
           publishProgress(progressListener, p_pass_no, ripup_costs, pinsToGo, routed_count, not_routed_count,
               insert_error_count, extraViasThisPass, escapeStats, true, passStart);
-          return routed_count;
+          return new FanoutPassResult(routed_count, insert_error_count);
         }
       }
     }
@@ -273,7 +284,7 @@ public class BatchFanout {
     publishProgress(progressListener, p_pass_no, ripup_costs, pinsToGo, routed_count, not_routed_count,
         insert_error_count, extraViasThisPass, escapeStats, true, passStart);
 
-    return routed_count;
+    return new FanoutPassResult(routed_count, insert_error_count);
   }
 
   private void maybePublishProgress(FanoutProgressListener progressListener, int passNo, int ripupCosts, int pinsToGo,

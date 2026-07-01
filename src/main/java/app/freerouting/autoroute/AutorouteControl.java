@@ -73,6 +73,8 @@ public class AutorouteControl {
   public Point fanout_start_pin_center;
   /** Source pin layer for targeted fanout diagnostics and limits. */
   public int fanout_start_pin_layer = -1;
+  /** Whether fanout maze expansion should enforce escape-length limits. */
+  public boolean fanout_escape_limits_enabled;
   /**
    * Normally true, if the autorouter contains no fanout pass
    */
@@ -168,6 +170,7 @@ public class AutorouteControl {
     fanout_start_pin_name = null;
     fanout_start_pin_center = null;
     fanout_start_pin_layer = -1;
+    fanout_escape_limits_enabled = false;
     remove_unconnected_vias = true;
     with_neckdown = p_settings.get_automatic_neckdown();
     tidy_region_width = Integer.MAX_VALUE;

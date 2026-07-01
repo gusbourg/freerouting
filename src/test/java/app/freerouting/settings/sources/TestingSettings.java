@@ -65,6 +65,10 @@ public class TestingSettings implements SettingsSource {
         this.settings.enabled = enabled;
     }
 
+    public void setAlgorithm(String algorithm) {
+        this.settings.algorithm = algorithm;
+    }
+
     public void setCopperToEdgeClearanceUm(double copperToEdgeClearanceUm) {
         this.settings.copperToEdgeClearanceUm = copperToEdgeClearanceUm;
     }
