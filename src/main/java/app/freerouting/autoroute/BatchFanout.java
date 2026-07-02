@@ -30,7 +30,18 @@ public class BatchFanout {
   private int lastNotRoutedCount;
   private int extraViasTotal;
 
-  private record FanoutPassResult(int routedCount, int insertErrorCount) {
+  record FanoutPassResult(int routedCount, int notRoutedCount, int insertErrorCount,
+      int boardViaCount, int escapedCount) {
+  }
+
+  /**
+   * A pass is stagnant when its statistics are identical to the previous pass: the same pins
+   * get re-fanned with the same failures and the board does not change (e.g. two pins whose
+   * fanouts keep ripping each other). Escalating ripup costs further is then pointless.
+   */
+  static boolean isStagnant(FanoutPassResult previous, FanoutPassResult current,
+      int identicalPasses, int limit) {
+    return current.equals(previous) && identicalPasses + 1 >= limit;
   }
 
   private BatchFanout(RoutingBoard p_board, RouterSettings p_settings, StoppableThread p_thread) {
@@ -99,13 +110,23 @@ public class BatchFanout {
     long fanoutStart = System.currentTimeMillis();
     int maxPasses = (p_settings.fanout != null && p_settings.fanout.maxPasses != null)
         ? p_settings.fanout.maxPasses : 20;
+    final int STAGNATION_PASS_LIMIT = 3;
     int completedPasses = 0;
+    FanoutPassResult previous = null;
+    int identicalPasses = 0;
     for (int i = 0; i < maxPasses; ++i) {
       FanoutPassResult status = fanout_instance.fanout_pass(i, progressListener);
       completedPasses++;
       if (status.routedCount() == 0 && status.insertErrorCount() == 0) {
         break;
       }
+      if (isStagnant(previous, status, identicalPasses, STAGNATION_PASS_LIMIT)) {
+        FRLogger.info("Fanout stopped after " + completedPasses + " passes: no progress for "
+            + STAGNATION_PASS_LIMIT + " consecutive passes.");
+        break;
+      }
+      identicalPasses = status.equals(previous) ? identicalPasses + 1 : 0;
+      previous = status;
     }
     BoardStatistics stats = new BoardStatistics(p_board, null, false);
     EscapeStatistics finalEscape = EscapeStatistics.fromBoardStatistics(stats);
@@ -238,7 +259,8 @@ public class BatchFanout {
           EscapeStatistics escapeStats = EscapeStatistics.fromBoardStatistics(passStats);
           publishProgress(progressListener, p_pass_no, ripup_costs, pinsToGo, routed_count, not_routed_count,
               insert_error_count, extraViasThisPass, escapeStats, true, passStart);
-          return new FanoutPassResult(routed_count, insert_error_count);
+          return new FanoutPassResult(routed_count, not_routed_count, insert_error_count,
+              this.routing_board.get_vias().size(), escapeStats.escapedCount());
         }
       }
     }
@@ -284,7 +306,8 @@ public class BatchFanout {
     publishProgress(progressListener, p_pass_no, ripup_costs, pinsToGo, routed_count, not_routed_count,
         insert_error_count, extraViasThisPass, escapeStats, true, passStart);
 
-    return new FanoutPassResult(routed_count, insert_error_count);
+    return new FanoutPassResult(routed_count, not_routed_count, insert_error_count,
+        this.routing_board.get_vias().size(), escapeStats.escapedCount());
   }
 
   private void maybePublishProgress(FanoutProgressListener progressListener, int passNo, int ripupCosts, int pinsToGo,
