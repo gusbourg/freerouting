@@ -867,13 +867,17 @@ public class ShapeSearchTree extends MinAreaTree {
     return result;
   }
 
-  private int drill_hole_clearance_delta(DrillItem p_drill_item, Shape p_shape, int p_layer) {
-    if (!(p_drill_item instanceof Via) || p_shape == null || this.board == null || this.board.rules == null) {
+  /**
+   * Extra obstacle inflation so that copper of other nets stays hole_clearance away from this
+   * item's drill hole (not just its copper pad). Applies to every drilled item — vias, PTH pins
+   * and hole-only (NPTH) padstacks alike; returns 0 when the hole-clearance rule is disabled.
+   */
+  protected int drill_hole_clearance_delta(DrillItem p_drill_item, Shape p_shape, int p_layer) {
+    if (this.board == null || this.board.rules == null) {
       return 0;
     }
     int hole_clearance = this.board.rules.get_hole_clearance();
-    if (hole_clearance <= 0 || p_drill_item.get_padstack() == null || p_drill_item.get_padstack().name == null
-        || !p_drill_item.get_padstack().name.contains(":")) {
+    if (hole_clearance <= 0 || p_shape == null || p_drill_item.get_padstack() == null) {
       return 0;
     }
 
@@ -881,9 +885,15 @@ public class ShapeSearchTree extends MinAreaTree {
     if (drill_radius <= 0) {
       return 0;
     }
-    double copper_radius = p_shape.border_distance(p_drill_item.get_center().to_float());
-    if (copper_radius <= 0) {
-      copper_radius = p_drill_item.get_padstack().get_shape(p_layer).border_distance(FloatPoint.ZERO);
+    double copper_radius;
+    if (p_drill_item.get_padstack().hole_only) {
+      copper_radius = drill_radius;
+    } else {
+      copper_radius = p_shape.border_distance(p_drill_item.get_center().to_float());
+      if (copper_radius <= 0) {
+        Shape pad_shape = p_drill_item.get_padstack().get_shape(p_layer);
+        copper_radius = pad_shape == null ? drill_radius : pad_shape.border_distance(FloatPoint.ZERO);
+      }
     }
     int clearance_class = this.compensated_clearance_class_no > 0
         ? this.compensated_clearance_class_no

@@ -301,7 +301,15 @@ public class HeadlessBoardManager implements BoardManager {
     int boardResolution = Math.max(1, this.board.communication.resolution);
     int configuredClearanceBoardUnits = (int) Math.round(
         Unit.scale(configuredClearanceUm * boardResolution, Unit.UM, this.board.communication.unit));
+    boolean changed = configuredClearanceBoardUnits != this.board.rules.get_hole_clearance();
     this.board.rules.set_hole_clearance(configuredClearanceBoardUnits);
+    if (changed) {
+      // Tree shapes are precalculated at insert time; items loaded before the override
+      // (all of them, on a DSN load) must be re-inserted so their obstacle shapes include
+      // the drill-hole inflation. Otherwise DRC (default tree) under-reports and routing
+      // trees created later disagree with it.
+      this.board.search_tree_manager.reinsert_tree_items();
+    }
 
     if (configuredClearanceBoardUnits > 0) {
       FRLogger.info("Applied drill-hole clearance override: " + configuredClearanceUm + " um ("

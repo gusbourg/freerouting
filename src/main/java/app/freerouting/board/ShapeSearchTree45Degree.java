@@ -426,6 +426,7 @@ public class ShapeSearchTree45Degree extends ShapeSearchTree {
         }
 
         int offset_width = this.clearance_compensation_value(p_drill_item.clearance_class_no(), p_drill_item.shape_layer(i));
+        offset_width += drill_hole_clearance_delta(p_drill_item, curr_shape, p_drill_item.shape_layer(i));
         curr_tile_shape = (TileShape) curr_tile_shape.offset(offset_width);
         result[i] = curr_tile_shape.bounding_octagon();
       }

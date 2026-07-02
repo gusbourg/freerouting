@@ -197,9 +197,11 @@ public class SearchTreeManager {
   }
 
   /**
-   * Reinsert all items into the search trees
+   * Reinsert all items into the search trees. Public because rule changes that affect
+   * precalculated tree shapes (e.g. the drill-hole clearance override, applied after the
+   * board is loaded) must refresh the shapes of already-inserted items.
    */
-  void reinsert_tree_items() {
+  public void reinsert_tree_items() {
     remove_all_board_items();
     insert_all_board_items();
   }
