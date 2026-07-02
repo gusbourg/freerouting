@@ -77,6 +77,14 @@ public class TestingSettings implements SettingsSource {
         this.settings.holeClearanceUm = holeClearanceUm;
     }
 
+    public void setStrictDrc(boolean strictDrc) {
+        this.settings.strictDrc = strictDrc;
+    }
+
+    public void setNeckWidthUm(double neckWidthUm) {
+        this.settings.neckWidthUm = neckWidthUm;
+    }
+
     @Override
     public RouterSettings getSettings() {
         return settings;

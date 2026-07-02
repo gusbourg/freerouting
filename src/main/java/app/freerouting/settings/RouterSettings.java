@@ -26,6 +26,22 @@ public class RouterSettings implements Serializable, Cloneable {
   public Double copperToEdgeClearanceUm;
   @SerializedName("hole_clearance_um")
   public Double holeClearanceUm;
+  /**
+   * When true, a routed connection whose newly inserted traces/vias carry clearance
+   * violations is ripped up again and counted as not routed for that pass, instead of
+   * being kept with the violations (v1 limitation: violations between two pre-existing
+   * foreign items pushed by a shove are not attributed to the new connection).
+   */
+  @SerializedName("strict_drc")
+  public Boolean strictDrc;
+  /**
+   * Opt-in width necking: when a connection fails at its net-class trace width, retry it
+   * once with all trace half-widths clamped to this width (in micrometers). Intended for
+   * fine-pitch regions where the class width physically cannot exit the pads; supply a
+   * legal manufacturable width (e.g. the project's densest net class). 0/absent = off.
+   */
+  @SerializedName("neck_width_um")
+  public Double neckWidthUm;
   @SerializedName("job_timeout")
   public String jobTimeoutString;
   @SerializedName("max_passes")
@@ -393,6 +409,8 @@ public class RouterSettings implements Serializable, Cloneable {
     result.maxItems = this.maxItems;
     result.copperToEdgeClearanceUm = this.copperToEdgeClearanceUm;
     result.holeClearanceUm = this.holeClearanceUm;
+    result.strictDrc = this.strictDrc;
+    result.neckWidthUm = this.neckWidthUm;
     result.ignoreNetClasses = (this.ignoreNetClasses != null) ? this.ignoreNetClasses.clone() : null;
     result.trace_pull_tight_accuracy = this.trace_pull_tight_accuracy;
     result.enabled = this.enabled;
@@ -406,6 +424,15 @@ public class RouterSettings implements Serializable, Cloneable {
     result.fanout = this.fanout != null ? this.fanout.clone() : new FanoutSettings();
 
     return result;
+  }
+
+  public boolean isStrictDrc() {
+    return Boolean.TRUE.equals(strictDrc);
+  }
+
+  /** Neck width in micrometers, or 0 when width necking is disabled. */
+  public double getNeckWidthUm() {
+    return (neckWidthUm != null && neckWidthUm > 0) ? neckWidthUm : 0;
   }
 
   public int get_start_ripup_costs() {
