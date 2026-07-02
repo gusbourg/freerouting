@@ -4,13 +4,16 @@ import app.freerouting.autoroute.CompleteFreeSpaceExpansionRoom;
 import app.freerouting.autoroute.IncompleteFreeSpaceExpansionRoom;
 import app.freerouting.datastructures.MinAreaTree;
 import app.freerouting.datastructures.Signum;
+import app.freerouting.geometry.planar.Circle;
 import app.freerouting.geometry.planar.ConvexShape;
 import app.freerouting.geometry.planar.FloatPoint;
 import app.freerouting.geometry.planar.IntBox;
+import app.freerouting.geometry.planar.IntPoint;
 import app.freerouting.geometry.planar.IntOctagon;
 import app.freerouting.geometry.planar.Line;
 import app.freerouting.geometry.planar.LineSegment;
 import app.freerouting.geometry.planar.Polyline;
+import app.freerouting.geometry.planar.Point;
 import app.freerouting.geometry.planar.PolylineShape;
 import app.freerouting.geometry.planar.RegularTileShape;
 import app.freerouting.geometry.planar.Shape;
@@ -843,6 +846,9 @@ public class ShapeSearchTree extends MinAreaTree {
     for (int i = 0; i < result.length; i++) {
       Shape curr_shape = p_drill_item.get_shape(i);
       if (curr_shape == null) {
+        curr_shape = drill_hole_obstacle(p_drill_item);
+      }
+      if (curr_shape == null) {
         result[i] = null;
       } else {
         TileShape curr_tile_shape;
@@ -865,6 +871,28 @@ public class ShapeSearchTree extends MinAreaTree {
       }
     }
     return result;
+  }
+
+  /**
+   * Synthesized obstacle for copper layers where a drilled item has NO pad shape: the drill
+   * hole still passes through (e.g. a through-via with unused inner layers), so other-net
+   * copper on those layers must keep hole clearance from it. Returns null when the
+   * hole-clearance rule is disabled or no drill radius is known.
+   */
+  protected Shape drill_hole_obstacle(DrillItem p_drill_item) {
+    if (this.board == null || this.board.rules == null || this.board.rules.get_hole_clearance() <= 0
+        || p_drill_item.get_padstack() == null) {
+      return null;
+    }
+    double drill_radius = p_drill_item.get_padstack().get_drill_radius();
+    if (drill_radius <= 0) {
+      return null;
+    }
+    Point center = p_drill_item.get_center();
+    if (!(center instanceof IntPoint)) {
+      center = center.to_float().round();
+    }
+    return new Circle((IntPoint) center, (int) Math.ceil(drill_radius));
   }
 
   /**

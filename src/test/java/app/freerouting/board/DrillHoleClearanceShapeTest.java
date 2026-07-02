@@ -85,6 +85,39 @@ class DrillHoleClearanceShapeTest {
   }
 
   @Test
+  void nullShapeLayersGetSynthesizedHoleObstacles() throws Exception {
+    RoutingBoard board = DsnTestFixtures.loadBoard(FIXTURE);
+    Via via = null;
+    int nullIdx = -1;
+    for (Via v : board.get_vias()) {
+      if (v.get_padstack() == null || v.get_padstack().get_drill_radius() <= 0) {
+        continue;
+      }
+      for (int i = 0; i < v.tile_shape_count(); i++) {
+        if (v.get_shape(i) == null) {
+          via = v;
+          nullIdx = i;
+          break;
+        }
+      }
+      if (via != null) {
+        break;
+      }
+    }
+    assumeTrue(via != null, "fixture must contain a via with a copper-less layer");
+
+    board.rules.set_hole_clearance(0);
+    TileShape[] legacy = new ShapeSearchTree45Degree(board, 0).calculate_tree_shapes(via);
+    assertTrue(legacy[nullIdx] == null, "no obstacle without the hole-clearance rule");
+
+    board.rules.set_hole_clearance(2500);
+    TileShape[] holeAware = new ShapeSearchTree45Degree(board, 0).calculate_tree_shapes(via);
+    assertTrue(holeAware[nullIdx] != null,
+        "the drill hole must become an obstacle on copper-less layers");
+    board.rules.set_hole_clearance(0);
+  }
+
+  @Test
   void zeroHoleClearanceKeepsLegacyShapes() throws Exception {
     RoutingBoard board = DsnTestFixtures.loadBoard(FIXTURE);
     List<DrillItem> items = drilledItems(board);
