@@ -51,14 +51,14 @@ function Invoke-BenchmarkRun {
         "-Xmx$($Settings.heap_max)",
         "-Xms256m",
         "-XX:+HeapDumpOnOutOfMemoryError",
-        "-XX:HeapDumpPath=$LogsDir",
-        "-jar", $Binary.FullName,
-        "-de", $Fixture.FullName
+        "-XX:HeapDumpPath=`"$LogsDir`"",
+        "-jar", ('"{0}"' -f $Binary.FullName),
+        "-de", ('"{0}"' -f $Fixture.FullName)
     )
 
     # CLI Output Target
     $jvmArgs += "-do"
-    $jvmArgs += $outputFile
+    $jvmArgs += ('"{0}"' -f $outputFile)
 
     # Router and logger options (supported by both v1.9 and current builds)
     $jvmArgs += "--router.max_passes=$($Settings.max_passes)"
@@ -67,10 +67,16 @@ function Invoke-BenchmarkRun {
     $jvmArgs += "--router.optimizer.enabled=$($Settings.optimizer_enabled.ToString().ToLower())"
     $jvmArgs += "--router.fanout.enabled=$($Settings.fanout_enabled.ToString().ToLower())"
     $jvmArgs += "--router.enabled=$($Settings.router_enabled.ToString().ToLower())"
+    if ($Settings.fanout_timeout) {
+        $jvmArgs += "--router.fanout.timeout=`"$($Settings.fanout_timeout)`""
+    }
+    if ($Settings.optimizer_timeout) {
+        $jvmArgs += "--router.optimizer.timeout=`"$($Settings.optimizer_timeout)`""
+    }
     
     # Logging flags
     $jvmArgs += "--logging.file.level=$($Settings.log_level)"
-    $jvmArgs += "--logging.file.location=`"$logFile`""
+    $jvmArgs += ('--logging.file.location="{0}"' -f $logFile)
     $jvmArgs += "--logging.console.level=INFO"
 
     if ($Binary.Name -notmatch 'freerouting-1.9.0.jar') {

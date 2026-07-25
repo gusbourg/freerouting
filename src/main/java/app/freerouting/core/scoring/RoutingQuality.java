@@ -1,6 +1,6 @@
 package app.freerouting.core.scoring;
 
-import app.freerouting.settings.RouterScoringSettings;
+import app.freerouting.settings.ScoringSettings;
 import java.util.Locale;
 
 /**
@@ -19,7 +19,7 @@ public record RoutingQuality(
     int bendCount,
     float traceLengthMm) implements Comparable<RoutingQuality> {
 
-  public static RoutingQuality of(BoardStatistics stats, RouterScoringSettings scoringSettings) {
+  public static RoutingQuality of(BoardStatistics stats, ScoringSettings scoringSettings) {
     if (stats == null) {
       throw new IllegalArgumentException("Board statistics must not be null.");
     }

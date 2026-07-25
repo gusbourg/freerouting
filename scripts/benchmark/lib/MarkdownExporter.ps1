@@ -21,6 +21,12 @@ function Format-MarkdownTable {
         }
     }
 
+    for ($i = 0; $i -lt $colCount; $i++) {
+        if ($Headers[$i] -eq "Fanout" -and $widths[$i] -lt 18) {
+            $widths[$i] = 18
+        }
+    }
+
     $sb = [System.Text.StringBuilder]::new()
     
     # Headers
@@ -98,24 +104,49 @@ function Export-MarkdownReport {
     $summaryRows = [System.Collections.ArrayList]::new()
 
     foreach ($g in $grouped) {
-        $bestRun = $g.Group | Sort-Object -Property @{ Expression = {
-            if ($_.drc.final_unrouted -ne $null) { $_.drc.final_unrouted } elseif ($_.quality.final_unrouted -ne $null) { $_.quality.final_unrouted } else { 99999 }
-        }; Ascending = $true }, @{ Expression = {
-            if ($_.drc.final_violations -ne $null) { $_.drc.final_violations } elseif ($_.quality.clearance_violations -ne $null) { $_.quality.clearance_violations } else { 99999 }
-        }; Ascending = $true }, @{ Expression = {
-            if ($_.drc.final_quality_score -ne $null) { $_.drc.final_quality_score } elseif ($_.quality.quality_score -ne $null) { $_.quality.quality_score } else { 0.0 }
-        }; Descending = $true }, @{ Expression = {
-            $ver = $_.binary.version_label
-            if ($ver -match '^s(\d+)\.(\d+)\.(\d+)') {
-                return 99999999 + [int]"$($matches[1])$($matches[2])$($matches[3])"
-            }
-            if ($ver -match '^(\d+)\.(\d+)\.(\d+)') {
-                return ([int]$matches[1] * 10000) + ([int]$matches[2] * 100) + [int]$matches[3]
-            }
-            return 0
-        }; Descending = $true } | Select-Object -First 1
+        $validRuns = $g.Group | Where-Object {
+            $run = $_
+            $isTimeout = $run.exit.timed_out -eq $true
+            $isLoadError = $false
 
-        if ($bestRun) {
+            $loadErrorVal = $run.log_analysis.load_error
+            $timedOutVal = $run.log_analysis.timed_out
+            if ($run.log_file -and (Test-Path $run.log_file) -and ($loadErrorVal -eq $null -or $timedOutVal -eq $null)) {
+                $logMetrics = Get-PhaseMetrics $run.log_file $run.binary.version_label
+                $loadErrorVal = $logMetrics.load_error
+                $timedOutVal = $logMetrics.timed_out
+            }
+
+            if ($timedOutVal -eq $true) { $isTimeout = $true }
+            if ($loadErrorVal -eq $true) { $isLoadError = $true }
+
+            $hasTime = $false
+            if ($run.phases.fanout.duration_seconds -ne $null) { $hasTime = $true }
+            if ($run.phases.autorouter.duration_seconds -ne $null) { $hasTime = $true }
+            if ($run.phases.optimizer.duration_seconds -ne $null) { $hasTime = $true }
+            if (-not $hasTime) { $isLoadError = $true }
+
+            -not $isTimeout -and -not $isLoadError
+        }
+
+        if ($validRuns) {
+            $bestRun = $validRuns | Sort-Object -Property @{ Expression = {
+                if ($_.drc.final_unrouted -ne $null) { $_.drc.final_unrouted } elseif ($_.quality.final_unrouted -ne $null) { $_.quality.final_unrouted } else { 99999 }
+            }; Ascending = $true }, @{ Expression = {
+                if ($_.drc.final_violations -ne $null) { $_.drc.final_violations } elseif ($_.quality.clearance_violations -ne $null) { $_.quality.clearance_violations } else { 99999 }
+            }; Ascending = $true }, @{ Expression = {
+                if ($_.drc.final_quality_score -ne $null) { $_.drc.final_quality_score } elseif ($_.quality.quality_score -ne $null) { $_.quality.quality_score } else { 0.0 }
+            }; Descending = $true }, @{ Expression = {
+                $ver = $_.binary.version_label
+                if ($ver -match '^s(\d+)\.(\d+)\.(\d+)') {
+                    return 99999999 + [int]"$($matches[1])$($matches[2])$($matches[3])"
+                }
+                if ($ver -match '^(\d+)\.(\d+)\.(\d+)') {
+                    return ([int]$matches[1] * 10000) + ([int]$matches[2] * 100) + [int]$matches[3]
+                }
+                return 0
+            }; Descending = $true } | Select-Object -First 1
+
             $groupName = $bestRun.fixture.group
             $filename = $bestRun.fixture.filename
             $version = $bestRun.binary.version_label
@@ -132,6 +163,13 @@ function Export-MarkdownReport {
             $fixtureLink = "[$filename](../fixtures/$($bestRun.fixture.relative_path))"
 
             $null = $summaryRows.Add(@($groupLink, $fixtureLink, "**$version**", $unrouted, $violations, $score, $cpu, $heap))
+        } else {
+            $firstRun = $g.Group[0]
+            $groupName = $firstRun.fixture.group
+            $filename = $firstRun.fixture.filename
+            $groupLink = "[$groupName](../fixtures/$groupName)"
+            $fixtureLink = "[$filename](../fixtures/$($firstRun.fixture.relative_path))"
+            $null = $summaryRows.Add(@($groupLink, $fixtureLink, "*All failed*", "N/A", "N/A", "N/A", "N/A", "N/A"))
         }
     }
     
@@ -169,8 +207,8 @@ function Export-MarkdownReport {
 
             $sortedRuns = $latestRuns | Sort-Object -Property { $_.binary.version_label }
 
-            $tableHeaders = @("Version", "Mode", "Fanout", "Fanout Time (s)", "Router Time (s)", "Optimizer Time (s)", "Total Time (s)", "Passes", "Unrouted", "Violations", "Score", "Peak Heap (MB)", "Total Alloc (GB)", "Warn/Err")
-            $tableAlignments = @("L", "L", "R", "R", "R", "R", "R", "R", "R", "R", "R", "R", "R", "R")
+            $tableHeaders = @("Version", "Mode", "Fanout", "Fanout Time (s)", "Router Time (s)", "Optimizer Time (s)", "Total Time (s)", "Passes", "Unrouted", "Violations", "Score", "Peak Heap (MB)", "Total Alloc (GB)", "Warn/Err", "Notes")
+            $tableAlignments = @("L", "L", "R", "R", "R", "R", "R", "R", "R", "R", "R", "R", "R", "R", "L")
             $tableRows = [System.Collections.ArrayList]::new()
 
             $prevUnrouted = $null
@@ -187,7 +225,10 @@ function Export-MarkdownReport {
                     $tot = $run.phases.fanout.smd_pin_count
                     $pct = $run.phases.fanout.escape_rate_pct
                     if ($tot -gt 0 -and $esc -ne $null) {
-                        $fanoutVal = "$esc/$tot ($pct%)"
+                        $escStr = "{0,4}" -f $esc
+                        $totStr = "{0,4}" -f $tot
+                        $pctStr = ([double]$pct).ToString("F1", [System.Globalization.CultureInfo]::InvariantCulture).PadLeft(5)
+                        $fanoutVal = "$escStr/$totStr ($pctStr%)"
                     }
                 }
 
@@ -204,10 +245,13 @@ function Export-MarkdownReport {
                 $totalTime = if ($hasTime) { $totalTimeVal.ToString("F2", [System.Globalization.CultureInfo]::InvariantCulture) } else { "N/A" }
 
                 # Passes formatted as fanout+router+optimizer
-                $fanoutPasses = if ($run.phases.fanout.passes_completed -ne $null) { $run.phases.fanout.passes_completed } else { 0 }
-                $routerPasses = if ($run.phases.autorouter.passes_completed -ne $null) { $run.phases.autorouter.passes_completed } else { 0 }
-                $optimizerPasses = if ($run.phases.optimizer.passes_completed -ne $null) { $run.phases.optimizer.passes_completed } else { 0 }
-                $passes = "$fanoutPasses+$routerPasses+$optimizerPasses"
+                $fanoutPassesVal = if ($run.phases.fanout.passes_completed -ne $null) { $run.phases.fanout.passes_completed } else { 0 }
+                $routerPassesVal = if ($run.phases.autorouter.passes_completed -ne $null) { $run.phases.autorouter.passes_completed } else { 0 }
+                $optimizerPassesVal = if ($run.phases.optimizer.passes_completed -ne $null) { $run.phases.optimizer.passes_completed } else { 0 }
+                $fPass = "{0,3}" -f $fanoutPassesVal
+                $rPass = "{0,3}" -f $routerPassesVal
+                $oPass = "{0,3}" -f $optimizerPassesVal
+                $passes = "$fPass+$rPass+$oPass"
 
                 $unroutedVal = if ($run.drc.final_unrouted -ne $null) { $run.drc.final_unrouted } elseif ($run.quality.final_unrouted -ne $null) { $run.quality.final_unrouted } else { 0 }
                 $violationsVal = if ($run.drc.final_violations -ne $null) { $run.drc.final_violations } elseif ($run.quality.clearance_violations -ne $null) { $run.quality.clearance_violations } else { 0 }
@@ -229,7 +273,64 @@ function Export-MarkdownReport {
                 $errs = if ($run.log_analysis.error_count -ne $null) { $run.log_analysis.error_count } else { 0 }
                 $warnErrStr = "$warns / $errs"
 
-                $null = $tableRows.Add(@($ver, $mode, $fanoutVal, $fanoutTime, $routerTime, $optTime, $totalTime, $passes, $unroutedStr, $violationsStr, $scoreStr, $heap, $alloc, $warnErrStr))
+                # Check / parse notes from cache, fallback to log if not cached yet
+                $loadError = $null
+                $exceptions = $null
+                $logTimedOut = $null
+                if ($run.log_analysis.PSObject.Properties['load_error'] -ne $null) {
+                    $loadError = $run.log_analysis.load_error
+                }
+                if ($run.log_analysis.PSObject.Properties['exceptions'] -ne $null) {
+                    $exceptions = $run.log_analysis.exceptions
+                }
+                if ($run.log_analysis.PSObject.Properties['timed_out'] -ne $null) {
+                    $logTimedOut = $run.log_analysis.timed_out
+                }
+
+                if (($loadError -eq $null -or $exceptions -eq $null -or $logTimedOut -eq $null) -and $run.log_file -and (Test-Path $run.log_file)) {
+                    $logMetrics = Get-PhaseMetrics $run.log_file $run.binary.version_label
+                    $loadError = $logMetrics.load_error
+                    $exceptions = $logMetrics.exceptions
+                    $logTimedOut = $logMetrics.timed_out
+                    # Cache in-memory for the duration of this report run
+                    if ($run.log_analysis.PSObject.Properties['load_error'] -eq $null) {
+                        $run.log_analysis | Add-Member -NotePropertyName "load_error" -NotePropertyValue $loadError
+                    } else {
+                        $run.log_analysis.load_error = $loadError
+                    }
+                    if ($run.log_analysis.PSObject.Properties['exceptions'] -eq $null) {
+                        $run.log_analysis | Add-Member -NotePropertyName "exceptions" -NotePropertyValue $exceptions
+                    } else {
+                        $run.log_analysis.exceptions = $exceptions
+                    }
+                    if ($run.log_analysis.PSObject.Properties['timed_out'] -eq $null) {
+                        $run.log_analysis | Add-Member -NotePropertyName "timed_out" -NotePropertyValue $logTimedOut
+                    } else {
+                        $run.log_analysis.timed_out = $logTimedOut
+                    }
+                }
+
+                $notes = @()
+                if (-not $hasTime) {
+                    $notes += "LOAD ERROR"
+                } else {
+                    if ($run.exit.timed_out -eq $true -or $logTimedOut -eq $true) {
+                        $notes += "TIMEOUT"
+                    }
+                    if ($loadError -eq $true) {
+                        $notes += "LOAD ERROR"
+                    }
+                }
+                if ($exceptions) {
+                    foreach ($exc in $exceptions) {
+                        if ($notes -notcontains $exc) {
+                            $notes += $exc
+                        }
+                    }
+                }
+                $notesStr = if ($notes.Count -gt 0) { $notes -join ", " } else { "" }
+
+                $null = $tableRows.Add(@($ver, $mode, $fanoutVal, $fanoutTime, $routerTime, $optTime, $totalTime, $passes, $unroutedStr, $violationsStr, $scoreStr, $heap, $alloc, $warnErrStr, $notesStr))
 
                 $prevUnrouted = $unroutedVal
                 $prevViolations = $violationsVal

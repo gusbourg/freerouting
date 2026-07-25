@@ -35,7 +35,7 @@ function ConvertFrom-FrScore {
         return [PSCustomObject]@{ Score = $score; Unrouted = $unrouted; Violations = $violations }
     }
 
-    $scoreStr = $scoreStr.Trim()
+    $scoreStr = $scoreStr.Trim().TrimEnd('.', ',')
 
     # Pattern: 500.00 (2 unrouted and 1 violation)
     if ($scoreStr -match '^([\d.]+)\s*\(\s*(\d+)\s+unrouted\s+and\s+(\d+)\s+violations?\s*\)') {
@@ -101,6 +101,8 @@ function Get-PhaseMetrics {
 
     $warnCount = 0
     $errorCount = 0
+    $loadError = $false
+    $exceptions = [System.Collections.Generic.HashSet[string]]::new()
 
     if (-not (Test-Path $LogPath)) {
         return @{
@@ -109,18 +111,36 @@ function Get-PhaseMetrics {
             optimizer = $optimizer
             warn_count = 0
             error_count = 0
+            load_error = $false
+            exceptions = @()
         }
     }
 
     $lines = Get-Content $LogPath
 
     # 1. Warn / Error count
+    $logTimedOut = $false
     foreach ($line in $lines) {
         if ($line -match '\[WARN\]|WARN |\[warning\]') {
             $warnCount++
         }
         if ($line -match '\[ERROR\]|ERROR |\[severe\]|Exception\b') {
             $errorCount++
+        }
+        if ($line -match 'Failed to load board|Couldn''t read the input file|Couldn''t load the input file|Cannot load board') {
+            $loadError = $true
+        }
+        if ($line -match 'timed_out|timed out|with timeout:') {
+            $logTimedOut = $true
+        }
+        if ($line -match '\b([A-Z]\w*(?:Exception|Error))\b') {
+            $matchesObject = [regex]::Matches($line, '\b([A-Z]\w*(?:Exception|Error))\b')
+            foreach ($match in $matchesObject) {
+                $excName = $match.Groups[1].Value
+                if ($excName -ne "Exception" -and $excName -ne "Error") {
+                    [void]$exceptions.Add($excName)
+                }
+            }
         }
     }
 
@@ -330,6 +350,9 @@ function Get-PhaseMetrics {
         optimizer = $optimizer
         warn_count = $warnCount
         error_count = $errorCount
+        load_error = $loadError
+        exceptions = ($exceptions | Sort-Object)
+        timed_out = $logTimedOut
     }
 }
 
